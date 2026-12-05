@@ -30,6 +30,38 @@ if [[ -z "$NODE" ]]; then
   exit 1
 fi
 
+CONFIG="$DIR/config.json"
+CFG_THEME=""
+CFG_MOTION=""
+CFG_ALPHA=""
+if [[ -f "$CONFIG" ]]; then
+  eval "$("$NODE" -e '
+const fs = require("node:fs");
+try {
+  const c = JSON.parse(fs.readFileSync(process.argv[1], "utf8"));
+  const q = (v) => JSON.stringify(String(v ?? ""));
+  console.log(`CFG_THEME=${q(c.theme)}`);
+  console.log(`CFG_MOTION=${q(c.motion)}`);
+  console.log(`CFG_ALPHA=${q(c.panelAlpha)}`);
+} catch {}
+' "$CONFIG")"
+fi
+
+resolve_theme() {
+  local value="$1"
+  if [[ -d "$value" ]]; then
+    echo "$value"
+  elif [[ -d "$DIR/themes/$value" ]]; then
+    echo "$DIR/themes/$value"
+  else
+    echo "$DIR/themes/minecraft"
+  fi
+}
+
+THEME="$(resolve_theme "${CODEX_STARRY_THEME:-${CFG_THEME:-minecraft}}")"
+MOTION="${CODEX_STARRY_MOTION:-${CFG_MOTION:-auto}}"
+ALPHA="${CODEX_STARRY_PANEL_ALPHA:-${CFG_ALPHA:-0.3}}"
+
 port_ready() {
   curl -fsS --max-time 1 "http://127.0.0.1:$PORT/json/version" >/dev/null 2>&1
 }
@@ -74,7 +106,7 @@ const child = spawn(node, [script, ...args], {
 });
 child.unref();
 process.stdout.write(String(child.pid));
-' "$NODE" "$DIR/injector.mjs" "$LOG_FILE" --watch --port "$PORT" --theme "${CODEX_STARRY_THEME:-$DIR/themes/blossom}" --motion "${CODEX_STARRY_MOTION:-auto}")"
+' "$NODE" "$DIR/injector.mjs" "$LOG_FILE" --watch --port "$PORT" --theme "$THEME" --motion "$MOTION" --panel-alpha "$ALPHA")"
   if [[ -z "$new_pid" ]]; then
     echo "注入器启动失败，查看 $LOG_FILE" >&2
     exit 1

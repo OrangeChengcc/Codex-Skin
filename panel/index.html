@@ -1,0 +1,82 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Codex Skin</title>
+  <link rel="icon" href="favicon.svg?v=3">
+  <link rel="stylesheet" href="style.css?v=20261205-4">
+</head>
+<body>
+  <div class="ambient" aria-hidden="true"></div>
+  <div class="shell">
+    <header class="topbar">
+      <div class="brand">
+        <div class="mark" aria-hidden="true">
+          <svg viewBox="0 0 40 40" fill="none">
+            <defs>
+              <linearGradient id="markGradient" x1="10" y1="8" x2="31" y2="33" gradientUnits="userSpaceOnUse">
+                <stop stop-color="#8ad8ff"/>
+                <stop offset="0.52" stop-color="#a9b8ff"/>
+                <stop offset="1" stop-color="#a78bfa"/>
+              </linearGradient>
+            </defs>
+            <ellipse cx="20" cy="20" rx="14.6" ry="4.5" transform="rotate(-24 20 20)" stroke="url(#markGradient)" stroke-width="1.3" opacity=".58"/>
+            <path d="M20 7.5C20.75 16.2 23.8 19.25 32.5 20C23.8 20.75 20.75 23.8 20 32.5C19.25 23.8 16.2 20.75 7.5 20C16.2 19.25 19.25 16.2 20 7.5Z" fill="url(#markGradient)"/>
+            <circle cx="32.6" cy="13.4" r="1.35" fill="#c9efff"/>
+          </svg>
+        </div>
+        <div>
+          <h1>Codex Skin</h1>
+          <p>给 Codex 换一张背景，不改应用本体</p>
+        </div>
+      </div>
+      <div class="top-actions">
+        <div class="status" id="status"><span class="dot"></span><span id="statusText">连接中</span></div>
+        <button class="ghost" id="restoreBtn" type="button">移除皮肤</button>
+      </div>
+    </header>
+
+    <div class="notice hidden" id="notice"></div>
+
+    <main>
+      <section class="stage" id="stage">
+        <div class="stage-media">
+          <img id="stageImage" alt="">
+          <video id="stageVideo" muted loop playsinline preload="none"></video>
+          <div class="stage-shade"></div>
+        </div>
+        <div class="stage-info">
+          <h2 id="stageTitle">读取中…</h2>
+        </div>
+        <div class="stage-badge" id="stageBadge">动态</div>
+        <div class="stage-play">移入预览动态</div>
+      </section>
+
+      <section class="controls">
+        <div class="control">
+          <div class="control-head"><span>动态模式</span><small id="motionHint">插电播放，电池自动静止</small></div>
+          <div class="segmented" id="motionSegmented">
+            <button type="button" data-motion="auto">智能</button>
+            <button type="button" data-motion="video">动态</button>
+            <button type="button" data-motion="off">静态</button>
+          </div>
+        </div>
+        <div class="control opacity">
+          <div class="control-head"><span>面板不透明度</span><small id="alphaValue">30%</small></div>
+          <input type="range" id="alpha" min="5" max="95" step="1" value="30" aria-label="面板不透明度">
+        </div>
+      </section>
+
+      <section class="library">
+        <div class="library-head"><h3>主题库</h3><span id="themeCount"></span></div>
+        <div class="grid" id="grid"></div>
+      </section>
+    </main>
+
+    <footer>切换皮肤只重载注入层，不需要重启 Codex</footer>
+  </div>
+  <div class="toast" id="toast"></div>
+  <script src="app.js?v=20261205-5"></script>
+</body>
+</html>

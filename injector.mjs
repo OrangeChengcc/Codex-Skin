@@ -4,12 +4,15 @@ import { execFile } from "node:child_process";
 import path from "node:path";
 import { promisify } from "node:util";
 import { fileURLToPath } from "node:url";
+import { startControlServer } from "./panel-server.mjs";
 
 const execFileAsync = promisify(execFile);
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const DEFAULT_PORT = 9341;
+const DEFAULT_CONTROL_PORT = 9342;
 const DEFAULT_PANEL_ALPHA = 0.3;
 const DEFAULT_IDLE_PAUSE_MS = 30000;
+const CONFIG_FILE = path.join(HERE, "config.json");
 const BG_ID = "codex-starry-bg";
 const STYLE_ID = "codex-starry-style";
 const MIME_BY_EXT = {
@@ -18,6 +21,8 @@ const MIME_BY_EXT = {
   ".jpg": "image/jpeg",
   ".jpeg": "image/jpeg",
 };
+const ASSET_CACHE = new Map();
+const ASSET_CACHE_LIMIT = 8;
 
 function log(message) {
   const time = new Date().toISOString().replace("T", " ").slice(0, 19);
@@ -40,9 +45,11 @@ Modes:
 
 Options:
   --port <number>        CDP port (default ${DEFAULT_PORT})
-  --theme <dir>          Theme folder: background.* plus optional motion.mp4/webm (default ./assets)
+  --theme <dir>          Theme folder: background.* plus optional motion.mp4/webm (default ./themes/minecraft)
+  --control-port <n>     Local control panel port (default ${DEFAULT_CONTROL_PORT})
+  --no-control           Do not start the control panel server
   --panel-alpha <0-1>    Panel opacity, 0 disables overrides (default ${DEFAULT_PANEL_ALPHA})
-  --motion <mode>        auto | off | drift | video (default auto)
+  --motion <mode>        auto | off | video (default auto)
   --video <path>         Override the theme's motion loop file
   --idle-pause <ms>      Pause video after losing focus for this long (default ${DEFAULT_IDLE_PAUSE_MS})
   --hold <seconds>       Keep the process alive after --once/--verify
@@ -56,7 +63,9 @@ function parseArgs(argv) {
   const options = {
     mode: "once",
     port: DEFAULT_PORT,
-    themeDir: path.join(HERE, "assets"),
+    controlPort: DEFAULT_CONTROL_PORT,
+    control: true,
+    themeDir: path.join(HERE, "themes", "minecraft"),
     panelAlpha: DEFAULT_PANEL_ALPHA,
     shot: null,
     motion: "auto",
@@ -78,6 +87,8 @@ function parseArgs(argv) {
     else if (arg === "--verify") options.mode = "verify";
     else if (arg === "--restore") options.mode = "restore";
     else if (arg === "--port") options.port = Number(value());
+    else if (arg === "--control-port") options.controlPort = Number(value());
+    else if (arg === "--no-control") options.control = false;
     else if (arg === "--theme") options.themeDir = path.resolve(value());
     else if (arg === "--panel-alpha") options.panelAlpha = Number(value());
     else if (arg === "--motion") options.motion = value();
@@ -97,16 +108,41 @@ function parseArgs(argv) {
   if (!Number.isInteger(options.port) || options.port < 1 || options.port > 65535) {
     throw new Error("--port must be an integer between 1 and 65535");
   }
+  if (!Number.isInteger(options.controlPort) || options.controlPort < 1 || options.controlPort > 65535) {
+    throw new Error("--control-port must be an integer between 1 and 65535");
+  }
   if (!Number.isFinite(options.panelAlpha) || options.panelAlpha < 0 || options.panelAlpha > 1) {
     throw new Error("--panel-alpha must be a number between 0 and 1");
   }
-  if (!["auto", "off", "drift", "video", "none"].includes(options.motion)) {
-    throw new Error("--motion must be auto, off, drift, video, or none");
+  if (!["auto", "off", "video", "none"].includes(options.motion)) {
+    throw new Error("--motion must be auto, off, video, or none");
   }
   if (!Number.isFinite(options.idlePauseMs) || options.idlePauseMs < 1000) {
     throw new Error("--idle-pause must be at least 1000 ms");
   }
   return options;
+}
+
+async function readAssetDataUrl(filePath, mime, maxBytes = null) {
+  const stat = await fs.stat(filePath);
+  const key = `${filePath}:${stat.mtimeMs}:${stat.size}`;
+  const cached = ASSET_CACHE.get(key);
+  if (cached) return cached;
+
+  const bytes = await fs.readFile(filePath);
+  if (maxBytes !== null && bytes.length > maxBytes) {
+    throw new Error(`motion video is larger than ${maxBytes / 1024 / 1024} MiB`);
+  }
+  const result = {
+    path: filePath,
+    bytes: bytes.length,
+    dataUrl: `data:${mime};base64,${bytes.toString("base64")}`,
+  };
+  ASSET_CACHE.set(key, result);
+  if (ASSET_CACHE.size > ASSET_CACHE_LIMIT) {
+    ASSET_CACHE.delete(ASSET_CACHE.keys().next().value);
+  }
+  return result;
 }
 
 async function loadTheme(themeDir) {
@@ -131,30 +167,22 @@ async function loadTheme(themeDir) {
     throw new Error(`No preview/background image found in ${themeDir}`);
   }
   const imagePath = path.join(themeDir, candidate.name);
-  const bytes = await fs.readFile(imagePath);
   const ext = path.extname(candidate.name).toLowerCase();
   const mime = MIME_BY_EXT[ext];
+  const asset = await readAssetDataUrl(imagePath, mime);
   return {
     imagePath,
-    bytes: bytes.length,
+    bytes: asset.bytes,
     project,
-    dataUrl: `data:${mime};base64,${bytes.toString("base64")}`,
+    dataUrl: asset.dataUrl,
   };
 }
 
 async function loadVideo(videoPath) {
-  const bytes = await fs.readFile(videoPath);
-  if (bytes.length > 20 * 1024 * 1024) {
-    throw new Error("motion video is larger than 20 MiB");
-  }
   const mime = path.extname(videoPath).toLowerCase() === ".webm"
     ? "video/webm"
     : "video/mp4";
-  return {
-    path: videoPath,
-    bytes: bytes.length,
-    dataUrl: `data:${mime};base64,${bytes.toString("base64")}`,
-  };
+  return readAssetDataUrl(videoPath, mime, 20 * 1024 * 1024);
 }
 
 async function resolveVideoPath(themeDir, explicit, project) {
@@ -173,14 +201,7 @@ async function resolveVideoPath(themeDir, explicit, project) {
       return candidate;
     } catch {}
   }
-  if (project && project.type && project.type !== "video") return null;
-  const fallback = path.join(HERE, "assets", "motion.mp4");
-  try {
-    await fs.access(fallback);
-    return fallback;
-  } catch {
-    return null;
-  }
+  return null;
 }
 
 async function loadSelectors() {
@@ -266,12 +287,6 @@ function buildCss(selectors, panelAlpha) {
   will-change: transform;
   opacity: 1;
 }`);
-  rules.push(`#codex-starry-bg .starry-poster.drift {
-  animation: codex-starry-drift 60s ease-in-out infinite;
-}`);
-  rules.push(`#codex-starry-bg.starry-paused .starry-poster.drift {
-  animation-play-state: paused;
-}`);
   rules.push(`#codex-starry-bg .starry-video {
   position: absolute;
   inset: 0;
@@ -281,14 +296,6 @@ function buildCss(selectors, panelAlpha) {
   opacity: 0;
   transition: opacity 600ms linear;
   pointer-events: none;
-}`);
-  rules.push(`@keyframes codex-starry-drift {
-  0% { transform: scale(1.02) translate3d(-8px, -5px, 0); }
-  50% { transform: scale(1.07) translate3d(8px, 5px, 0); }
-  100% { transform: scale(1.02) translate3d(-8px, -5px, 0); }
-}`);
-  rules.push(`@media (prefers-reduced-motion: reduce) {
-  #codex-starry-bg .starry-poster.drift { animation: none !important; }
 }`);
   return rules.join("\n");
 }
@@ -413,10 +420,9 @@ function buildRuntime({ css, nodeCss, selectors, panelAlpha, motion, videoUrl, p
   const decideMode = () => {
     if (CONFIG.motion === "off" || reducedMotion.matches) return "static";
     if (isHidden() || (CONFIG.motion === "auto" && isIdle())) return "paused";
-    if (CONFIG.motion === "video") return motionState.videoFailed ? "drift" : "video";
-    if (CONFIG.motion === "drift") return "drift";
+    if (CONFIG.motion === "video") return motionState.videoFailed ? "static" : "video";
     if (isBattery()) return "static";
-    if (motionState.videoFailed) return "drift";
+    if (motionState.videoFailed) return "static";
     return "video";
   };
   const applyMode = () => {
@@ -430,7 +436,6 @@ function buildRuntime({ css, nodeCss, selectors, panelAlpha, motion, videoUrl, p
       return;
     }
     if (mode === "video" && videoNode) {
-      posterNode.classList.remove("drift");
       posterNode.style.opacity = "0";
       videoNode.style.opacity = "1";
       const played = videoNode.play();
@@ -447,7 +452,6 @@ function buildRuntime({ css, nodeCss, selectors, panelAlpha, motion, videoUrl, p
       videoNode.style.opacity = "0";
     }
     posterNode.style.opacity = "1";
-    posterNode.classList.toggle("drift", mode === "drift");
   };
   window.__codexStarryApplyMode = applyMode;
   const readBattery = async (bind) => {
@@ -548,6 +552,13 @@ function buildRuntime({ css, nodeCss, selectors, panelAlpha, motion, videoUrl, p
           node.appendChild(video);
         } else if (video.src !== CONFIG.videoUrl) {
           video.src = CONFIG.videoUrl;
+        }
+      } else {
+        for (const video of node.querySelectorAll("video.starry-video")) {
+          video.pause();
+          video.removeAttribute("src");
+          video.load();
+          video.remove();
         }
       }
       posterNode = poster;
@@ -652,7 +663,6 @@ function buildProbeExpression(selectors) {
     zIndex: style ? style.zIndex : null,
     pointerEvents: style ? style.pointerEvents : null,
     backgroundSize: style ? style.backgroundSize : null,
-    posterDrift: poster ? poster.classList.contains("drift") : false,
     video: video ? {
       paused: video.paused,
       readyState: video.readyState,
@@ -835,8 +845,9 @@ async function connectToTarget(target) {
 }
 
 async function installPayload(session, runtime) {
-  await session.send("Page.addScriptToEvaluateOnNewDocument", { source: runtime });
+  const registered = await session.send("Page.addScriptToEvaluateOnNewDocument", { source: runtime });
   await session.evaluate(runtime);
+  return registered?.identifier ?? null;
 }
 
 async function probe(session, probeExpression) {
@@ -1092,7 +1103,15 @@ async function runRestore(options) {
   }
   const session = await connectToTarget(target);
   try {
-    await session.evaluate(`(() => {
+    await session.evaluate(buildRestoreExpression());
+    log("skin removed from current renderer");
+  } finally {
+    session.close();
+  }
+}
+
+function buildRestoreExpression() {
+  return `(() => {
       const node = document.getElementById(${JSON.stringify(BG_ID)});
       if (node) {
         const video = node.querySelector("video");
@@ -1111,24 +1130,159 @@ async function runRestore(options) {
       delete window.__codexStarryInstall;
       delete window.__codexStarryMotionBound;
       return true;
-    })()`);
-    log("skin removed from current renderer");
-  } finally {
-    session.close();
+    })()`;
+}
+
+async function buildPayload({ themeDir, motion, panelAlpha, idlePauseMs, videoPath = null }, selectors) {
+  const theme = await loadTheme(themeDir);
+  const css = buildCss(selectors, panelAlpha);
+  const nodeCss = buildNodeCss();
+  let videoUrl = null;
+  let video = null;
+  if (motion === "auto" || motion === "video") {
+    try {
+      const resolvedVideoPath = await resolveVideoPath(themeDir, videoPath, theme.project);
+      if (!resolvedVideoPath) {
+        log(`motion=${motion}, no loop video in ${path.basename(themeDir)}; static preview only`);
+      } else {
+        video = await loadVideo(resolvedVideoPath);
+        videoUrl = video.dataUrl;
+        log(`motion=${motion}, video ${path.basename(resolvedVideoPath)} ${(video.bytes / 1024).toFixed(0)} KiB inline`);
+      }
+    } catch (error) {
+      log(`video unavailable, falling back to poster: ${error.message}`);
+    }
+  }
+  const runtime = buildRuntime({
+    css,
+    nodeCss,
+    selectors,
+    panelAlpha,
+    motion,
+    videoUrl,
+    posterUrl: theme.dataUrl,
+    idlePauseMs,
+  });
+  return { theme, runtime, videoUrl, video };
+}
+
+async function saveConfig(selection) {
+  await fs.writeFile(CONFIG_FILE, `${JSON.stringify(selection, null, 2)}\n`);
+}
+
+async function themeExists(themeId) {
+  if (!/^[a-z0-9._-]+$/i.test(String(themeId)) || String(themeId).startsWith(".")) return false;
+  try {
+    return (await fs.stat(path.join(HERE, "themes", themeId))).isDirectory();
+  } catch {
+    return false;
   }
 }
 
-async function runWatch(options, runtime, probeExpression) {
+async function runWatch(options, initialPayload, selectors) {
   let delay = 1000;
   let stopping = false;
   let activeSession = null;
+  let scriptId = null;
+  let enabled = true;
+  let queue = Promise.resolve();
+  let currentPayload = initialPayload;
+  let selection = {
+    theme: path.basename(options.themeDir),
+    motion: options.motion,
+    panelAlpha: options.panelAlpha,
+  };
+  let control = null;
+
+  const getState = async () => ({
+    connected: Boolean(activeSession && !activeSession.closed),
+    enabled,
+    active: selection,
+    title: currentPayload.theme.project?.title ?? selection.theme,
+    video: Boolean(currentPayload.videoUrl),
+    cdpPort: options.port,
+    controlPort: control?.port ?? options.controlPort,
+  });
+
+  const applySelection = (next = {}) => {
+    queue = queue.catch(() => {}).then(async () => {
+      const themeId = next.theme ?? selection.theme;
+      if (!(await themeExists(themeId))) throw new Error(`unknown theme: ${themeId}`);
+      const motion = next.motion ?? selection.motion;
+      if (!["auto", "off", "video", "none"].includes(motion)) {
+        throw new Error(`unsupported motion mode: ${motion}`);
+      }
+      let panelAlpha = next.panelAlpha ?? selection.panelAlpha;
+      if (!Number.isFinite(panelAlpha)) panelAlpha = selection.panelAlpha;
+      panelAlpha = Math.min(0.95, Math.max(0.05, Number(panelAlpha)));
+      const themeDir = path.join(HERE, "themes", themeId);
+      const payload = await buildPayload({
+        themeDir,
+        motion,
+        panelAlpha,
+        idlePauseMs: options.idlePauseMs,
+      }, selectors);
+      selection = { theme: themeId, motion, panelAlpha };
+      currentPayload = payload;
+      enabled = true;
+      await saveConfig(selection);
+      if (activeSession && !activeSession.closed) {
+        if (scriptId) {
+          await activeSession.send("Page.removeScriptToEvaluateOnNewDocument", { identifier: scriptId })
+            .catch(() => {});
+        }
+        await activeSession.evaluate(currentPayload.runtime);
+        const registered = await activeSession.send("Page.addScriptToEvaluateOnNewDocument", {
+          source: currentPayload.runtime,
+        });
+        scriptId = registered?.identifier ?? null;
+      }
+      log(`theme applied: ${themeId} (${motion}, panel ${Math.round(panelAlpha * 100)}%)`);
+      return selection;
+    });
+    return queue;
+  };
+
+  const restoreSkin = () => {
+    queue = queue.catch(() => {}).then(async () => {
+      enabled = false;
+      if (activeSession && !activeSession.closed) {
+        if (scriptId) {
+          await activeSession.send("Page.removeScriptToEvaluateOnNewDocument", { identifier: scriptId })
+            .catch(() => {});
+          scriptId = null;
+        }
+        await activeSession.evaluate(buildRestoreExpression());
+      }
+      log("skin disabled from control panel");
+    });
+    return queue;
+  };
+
   const stop = () => {
     stopping = true;
     activeSession?.close();
+    control?.close().catch(() => {});
     setTimeout(() => process.exit(0), 200).unref();
   };
   process.on("SIGINT", stop);
   process.on("SIGTERM", stop);
+
+  if (options.control) {
+    try {
+      control = await startControlServer({
+        port: options.controlPort,
+        themesDir: path.join(HERE, "themes"),
+        getState,
+        apply: applySelection,
+        restore: restoreSkin,
+        log,
+      });
+      log(`control panel: http://127.0.0.1:${control.port}`);
+    } catch (error) {
+      log(`control panel unavailable: ${error.message}`);
+    }
+  }
 
   while (!stopping) {
     const target = await findTarget(options.port).catch(() => null);
@@ -1143,15 +1297,16 @@ async function runWatch(options, runtime, probeExpression) {
       session = await connectToTarget(target);
       activeSession = session;
       delay = 1000;
-      await installPayload(session, runtime);
+      if (enabled) {
+        scriptId = await installPayload(session, currentPayload.runtime);
+      }
       log(`injected into ${target.id}`);
-      const reinstall = () => {
-        installPayload(session, runtime).catch((error) => {
+      session.on("Page.loadEventFired", () => {
+        if (!enabled || session.closed) return;
+        session.evaluate(currentPayload.runtime).catch((error) => {
           if (!session.closed) log(`re-inject failed: ${error.message}`);
         });
-      };
-      session.on("Page.frameNavigated", reinstall);
-      session.on("Page.loadEventFired", reinstall);
+      });
       await session.closedPromise;
       log("CDP socket closed; reconnecting");
     } catch (error) {
@@ -1159,6 +1314,7 @@ async function runWatch(options, runtime, probeExpression) {
     } finally {
       session?.close();
       activeSession = null;
+      scriptId = null;
     }
     if (stopping) break;
     await sleep(1000);
@@ -1187,43 +1343,24 @@ async function main() {
     return;
   }
 
-  const theme = await loadTheme(options.themeDir);
+  const payload = await buildPayload({
+    themeDir: options.themeDir,
+    motion: options.motion,
+    panelAlpha: options.panelAlpha,
+    idlePauseMs: options.mode === "bench" ? 3600000 : options.idlePauseMs,
+    videoPath: options.videoPath,
+  }, selectors);
+  const theme = payload.theme;
+  const runtime = payload.runtime;
+  const videoUrl = payload.videoUrl;
   const themeName = theme.project?.title ?? path.basename(options.themeDir);
   const themeType = theme.project?.type ?? "static";
   log(`theme: ${themeName} (${themeType})`);
   log(`background: ${theme.imagePath} (${(theme.bytes / 1024).toFixed(0)} KiB)`);
-  const css = buildCss(selectors, options.panelAlpha);
-  const nodeCss = buildNodeCss();
-  const needsVideo = options.motion === "auto" || options.motion === "video";
-  let videoUrl = null;
-  if (needsVideo) {
-    try {
-      const videoPath = await resolveVideoPath(options.themeDir, options.videoPath, theme.project);
-      if (!videoPath) {
-        log(`motion=${options.motion}, no loop video in ${themeName}; static preview only`);
-      } else {
-        const video = await loadVideo(videoPath);
-        videoUrl = video.dataUrl;
-        log(`motion=${options.motion}, video ${path.basename(videoPath)} ${(video.bytes / 1024).toFixed(0)} KiB inline`);
-      }
-    } catch (error) {
-      log(`video unavailable, falling back to poster: ${error.message}`);
-    }
-  }
-  const runtime = buildRuntime({
-    css,
-    nodeCss,
-    selectors,
-    panelAlpha: options.panelAlpha,
-    motion: options.motion,
-    videoUrl,
-    posterUrl: theme.dataUrl,
-    idlePauseMs: options.mode === "bench" ? 3600000 : options.idlePauseMs,
-  });
   const probeExpression = buildProbeExpression(selectors);
 
   if (options.mode === "watch") {
-    await runWatch(options, runtime, probeExpression);
+    await runWatch(options, payload, selectors);
     return;
   }
 
