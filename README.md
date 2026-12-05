@@ -2,6 +2,10 @@
 
 给 Codex 桌面端换一张透明背景的最小注入器。不改 `.app`、不改 `app.asar`、不碰 API Key 和模型配置，模型请求走的仍是官方客户端。
 
+https://github.com/user-attachments/assets/e254f855-b78e-4da3-b450-a0cf96d8e49d
+
+<p align="center"><sub>10 秒效果演示：Codex 主页 + Black Hole 5 动态背景</sub></p>
+
 ## 用法
 
 日常直接双击 `Codex Starry.app` 即可：
