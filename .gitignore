@@ -1,4 +1,8 @@
 .DS_Store
 .injector.pid
+config.json
+Codex Skin.app/
 logs/
 generated-videos/
+themes/*/raw.mp4
+themes/*/meta.json
