@@ -1,0 +1,4 @@
+.DS_Store
+.injector.pid
+logs/
+generated-videos/

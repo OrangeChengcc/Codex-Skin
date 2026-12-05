@@ -1,0 +1,56 @@
+#!/bin/zsh
+set -uo pipefail
+
+BUNDLE="$(cd "$(dirname "$0")/../.." && pwd)"
+PROJECT="$(cat "$BUNDLE/Contents/Resources/project-path.txt" 2>/dev/null || true)"
+
+if [[ -z "$PROJECT" || ! -x "$PROJECT/launch.command" ]]; then
+  PROJECT="/Users/chenglintao/Project/personal-project/Codex-Skin"
+fi
+
+notify() {
+  /usr/bin/osascript -e "display notification \"$1\" with title \"Codex Starry\"" >/dev/null 2>&1 || true
+}
+
+fail() {
+  /usr/bin/osascript -e "display alert \"Codex Starry\" message \"$1\"" >/dev/null 2>&1 || true
+}
+
+if [[ ! -x "$PROJECT/launch.command" ]]; then
+  fail "找不到 Codex-Skin 项目目录，请编辑 Codex Starry.app/Contents/Resources/project-path.txt。"
+  exit 1
+fi
+
+mkdir -p "$PROJECT/logs"
+LOG="$PROJECT/logs/launcher.log"
+PID_FILE="$PROJECT/.injector.pid"
+PORT="${CODEX_STARRY_PORT:-9341}"
+
+injector_running() {
+  [[ -f "$PID_FILE" ]] || return 1
+  local pid
+  pid="$(cat "$PID_FILE" 2>/dev/null || true)"
+  [[ -n "$pid" ]] && kill -0 "$pid" 2>/dev/null
+}
+
+codex_page_ready() {
+  curl -fsS --max-time 1 "http://127.0.0.1:$PORT/json/list" 2>/dev/null | grep -q '"url": *"app://'
+}
+
+cd "$PROJECT"
+
+if injector_running; then
+  if codex_page_ready; then
+    notify "星芒皮肤已开启。"
+    exit 0
+  fi
+  "$PROJECT/stop.command" >>"$LOG" 2>&1 || true
+fi
+
+if "$PROJECT/launch.command" >>"$LOG" 2>&1; then
+  notify "星芒皮肤已开启。"
+  exit 0
+fi
+
+fail "启动失败，请查看 logs/launcher.log。"
+exit 1
