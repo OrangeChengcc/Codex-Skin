@@ -1,6 +1,8 @@
 const $ = (id) => document.getElementById(id);
 
-if (new URLSearchParams(location.search).get("native") === "1") {
+const isNative = new URLSearchParams(location.search).get("native") === "1";
+
+if (isNative) {
   document.body.classList.add("native");
 }
 
@@ -48,7 +50,9 @@ function setStatus(connected) {
   $("statusText").textContent = connected ? "已连接 Codex" : "等待 Codex";
   $("notice").classList.toggle("hidden", connected);
   if (!connected) {
-    $("notice").textContent = "注入器已就绪，但 Codex 还没有带调试端口运行。先执行 ./launch.command 打开 Codex，这里会自动连上。";
+    $("notice").innerHTML = isNative
+      ? '注入器已就绪，但 Codex 还没有以调试模式运行。<a href="codexskin://launch-codex">以调试模式打开 Codex</a>'
+      : "注入器已就绪，但 Codex 还没有以调试模式运行。请从菜单栏的 Codex Skin 图标选择“以调试模式打开 Codex”。";
   }
 }
 

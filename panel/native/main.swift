@@ -18,6 +18,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
     private var retryItem: DispatchWorkItem?
     private var retryToken = 0
     private var serviceProcess: Process?
+    private var codexLaunchProcess: Process?
     private var showingOffline = false
     private var autoStartOnLaunch = true
     private var isTerminating = false
@@ -113,7 +114,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
         panelItem.target = self
         statusMenu.addItem(panelItem)
 
-        let codexItem = NSMenuItem(title: "打开 Codex", action: #selector(openCodex), keyEquivalent: "")
+        let codexItem = NSMenuItem(title: "以调试模式打开 Codex", action: #selector(launchCodexDebug), keyEquivalent: "")
         codexItem.target = self
         statusMenu.addItem(codexItem)
 
@@ -142,14 +143,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
 
     @objc private func showPanelAction() {
         showPanel()
-    }
-
-    @objc private func openCodex() {
-        if let codex = NSRunningApplication.runningApplications(withBundleIdentifier: "com.openai.codex").first {
-            codex.activate(options: [.activateIgnoringOtherApps])
-        } else {
-            NSWorkspace.shared.open(URL(fileURLWithPath: "/Applications/ChatGPT.app"))
-        }
     }
 
     @objc private func quitApp() {
@@ -293,7 +286,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
         guard nsError.domain != NSURLErrorDomain || nsError.code != NSURLErrorCancelled else { return }
         if autoStartOnLaunch {
             autoStartOnLaunch = false
-            startService()
+            startInjector()
             return
         }
         showOffline("没有连上皮肤服务。点下面的按钮重新启动。")
@@ -315,7 +308,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
         decisionHandler(.cancel)
         switch url.host {
         case "start":
-            startService()
+            startInjector()
+        case "launch-codex":
+            launchCodexDebug()
         case "retry":
             loadPanel()
         default:
@@ -323,14 +318,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
         }
     }
 
-    private func startService() {
+    private func startInjector() {
         if serviceProcess?.isRunning == true {
             showOffline("正在启动皮肤服务…", waiting: true)
             schedulePanelReload(attempt: 0)
             return
         }
         let project = projectDirectory()
-        let script = project.appendingPathComponent("panel/start-service.command")
+        let script = project.appendingPathComponent("panel/start-injector.command")
         guard FileManager.default.isExecutableFile(atPath: script.path) else {
             showOffline("找不到启动脚本：\(script.path)")
             return
@@ -360,6 +355,46 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
         }
         showOffline("正在启动皮肤服务…", waiting: true)
         schedulePanelReload(attempt: 0)
+    }
+
+    @objc private func launchCodexDebug() {
+        showPanel()
+        guard codexLaunchProcess?.isRunning != true else { return }
+        let project = projectDirectory()
+        let script = project.appendingPathComponent("panel/start-service.command")
+        guard FileManager.default.isExecutableFile(atPath: script.path) else {
+            return
+        }
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/bin/zsh")
+        process.arguments = [script.path]
+        process.standardOutput = FileHandle.nullDevice
+        process.standardError = FileHandle.nullDevice
+        process.terminationHandler = { [weak self] finished in
+            DispatchQueue.main.async {
+                guard let self else { return }
+                self.codexLaunchProcess = nil
+                self.loadPanel()
+                if finished.terminationStatus != 0 {
+                    let alert = NSAlert()
+                    alert.messageText = "无法以调试模式打开 Codex"
+                    alert.informativeText = "请查看 logs/injector.log，或手动重启 Codex 后重试。"
+                    alert.alertStyle = .warning
+                    alert.runModal()
+                }
+            }
+        }
+        codexLaunchProcess = process
+        do {
+            try process.run()
+        } catch {
+            codexLaunchProcess = nil
+            let alert = NSAlert()
+            alert.messageText = "无法启动 Codex"
+            alert.informativeText = error.localizedDescription
+            alert.alertStyle = .warning
+            alert.runModal()
+        }
     }
 
     private func cancelScheduledRetry() {
@@ -455,7 +490,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
         let title = waiting ? "正在连接" : "皮肤服务未启动"
         let actions = waiting
             ? "<div class=\"spin\"></div>"
-            : "<div class=\"row\"><a href=\"codexskin://retry\">重试</a><a class=\"primary\" href=\"codexskin://start\">启动皮肤服务</a></div>"
+            : "<div class=\"row\"><a href=\"codexskin://retry\">重试</a><a class=\"primary\" href=\"codexskin://start\">启动皮肤服务</a><a href=\"codexskin://launch-codex\">以调试模式打开 Codex</a></div>"
         let html = """
         <!doctype html>
         <html lang="zh-CN"><head><meta charset="utf-8">

@@ -120,6 +120,11 @@ process.stdout.write(String(child.pid));
   echo "注入器已启动 (PID $(cat "$PID_FILE"))。"
 }
 
+if [[ "${CODEX_SKIN_INJECT_ONLY:-0}" == "1" ]]; then
+  start_injector
+  exit 0
+fi
+
 if codex_page_ready; then
   echo "Codex 已带调试端口运行，直接注入。"
   open -a "$APP" >/dev/null 2>&1 || true

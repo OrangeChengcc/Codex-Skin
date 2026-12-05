@@ -12,7 +12,6 @@ const DEFAULT_PORT = 9341;
 const DEFAULT_CONTROL_PORT = 9342;
 const DEFAULT_PANEL_ALPHA = 0.3;
 const DEFAULT_IDLE_PAUSE_MS = 30000;
-const DEFAULT_WAIT_TIMEOUT_MS = 5 * 60 * 1000;
 const CONFIG_FILE = path.join(HERE, "config.json");
 const BG_ID = "codex-starry-bg";
 const STYLE_ID = "codex-starry-style";
@@ -53,7 +52,6 @@ Options:
   --motion <mode>        auto | off | video (default auto)
   --video <path>         Override the theme's motion loop file
   --idle-pause <ms>      Pause video after losing focus for this long (default ${DEFAULT_IDLE_PAUSE_MS})
-  --wait-timeout <ms>    Exit --watch after Codex is unavailable for this long (default ${DEFAULT_WAIT_TIMEOUT_MS}; 0 disables)
   --hold <seconds>       Keep the process alive after --once/--verify
   --bench                Measure CPU for --seconds, then restore
   --seconds <number>     Bench duration (default 30)
@@ -73,7 +71,6 @@ function parseArgs(argv) {
     motion: "auto",
     videoPath: null,
     idlePauseMs: DEFAULT_IDLE_PAUSE_MS,
-    waitTimeoutMs: DEFAULT_WAIT_TIMEOUT_MS,
     hold: null,
     benchSeconds: 30,
   };
@@ -97,7 +94,6 @@ function parseArgs(argv) {
     else if (arg === "--motion") options.motion = value();
     else if (arg === "--video") options.videoPath = path.resolve(value());
     else if (arg === "--idle-pause") options.idlePauseMs = Number(value());
-    else if (arg === "--wait-timeout") options.waitTimeoutMs = Number(value());
     else if (arg === "--hold") options.hold = Number(value());
     else if (arg === "--bench") options.mode = "bench";
     else if (arg === "--seconds") options.benchSeconds = Number(value());
@@ -123,9 +119,6 @@ function parseArgs(argv) {
   }
   if (!Number.isFinite(options.idlePauseMs) || options.idlePauseMs < 1000) {
     throw new Error("--idle-pause must be at least 1000 ms");
-  }
-  if (!Number.isFinite(options.waitTimeoutMs) || options.waitTimeoutMs < 0) {
-    throw new Error("--wait-timeout must be zero or a positive number of milliseconds");
   }
   return options;
 }
@@ -1194,7 +1187,6 @@ async function runWatch(options, initialPayload, selectors) {
   let enabled = true;
   let queue = Promise.resolve();
   let currentPayload = initialPayload;
-  let waitingSince = null;
   let selection = {
     theme: path.basename(options.themeDir),
     motion: options.motion,
@@ -1295,20 +1287,11 @@ async function runWatch(options, initialPayload, selectors) {
   while (!stopping) {
     const target = await findTarget(options.port).catch(() => null);
     if (!target) {
-      waitingSince ??= Date.now();
-      if (options.waitTimeoutMs > 0 && Date.now() - waitingSince >= options.waitTimeoutMs) {
-        log(`Codex unavailable for ${Math.round(options.waitTimeoutMs / 1000)}s; stopping`);
-        break;
-      }
-      const remaining = options.waitTimeoutMs > 0
-        ? `, timeout in ${Math.max(0, Math.ceil((options.waitTimeoutMs - (Date.now() - waitingSince)) / 1000))}s`
-        : "";
-      log(`waiting for Codex on port ${options.port} (retry in ${delay}ms${remaining})`);
+      log(`waiting for Codex on port ${options.port} (retry in ${delay}ms)`);
       await sleep(delay);
       delay = Math.min(Math.round(delay * 1.5), 15000);
       continue;
     }
-    waitingSince = null;
     let session = null;
     try {
       session = await connectToTarget(target);

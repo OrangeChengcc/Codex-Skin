@@ -13,7 +13,7 @@ https://github.com/user-attachments/assets/e254f855-b78e-4da3-b450-a0cf96d8e49d
 第一次从源码运行：
 
 ```sh
-chmod +x launch.command stop.command panel/build-app.sh bench/*.command
+chmod +x launch.command stop.command panel/build-app.sh panel/*.command bench/*.command
 ./panel/build-app.sh
 open "Codex Skin.app"
 ```
@@ -25,7 +25,7 @@ open "Codex Skin.app"
 双击 **`Codex Skin.app`** 后，它不会进入 Dock，而是在菜单栏右上角常驻 ✦ 图标：
 
 - 左键点图标：打开/收起控制面板；关闭窗口后图标仍在，点击可重新打开。
-- 右键点图标：打开 Codex、退出 Codex Skin。
+- 右键点图标：打开控制面板、以调试模式打开 Codex、退出 Codex Skin。
 - 在面板里选择主题、切换动态模式、调整透明度、移除/启用皮肤。
 
 - 主题卡片点一下即切换，约 160ms 热更新，不需要重启 Codex，也不需要重启注入器。
@@ -36,18 +36,18 @@ open "Codex Skin.app"
 
 面板是注入器内置的本地网页（`http://127.0.0.1:9342`），用 WKWebView 包成原生小窗口。鼠标悬停主题卡片会在卡片内播放动态预览。
 
-双击 `Codex Skin.app` 会自动检查并准备皮肤服务：服务没起来会自动启动；Codex 不是带调试端口运行时会先弹确认，再启动/重启 Codex 并注入皮肤。面板启动后会持续检查 `127.0.0.1:9342/api/state`，服务就绪会自动进入主题库；若取消确认或启动失败，会显示重试提示而不是一直等待，日志见 `logs/injector.log`。
+双击 `Codex Skin.app` 只启动注入器和控制面板，不会主动重启 Codex。Codex 已经是调试模式时，面板会自动连上并注入；否则面板显示“等待 Codex”，点提示里的“以调试模式打开 Codex”，或从菜单栏右键选择同名项，才会启动/重启 Codex。重启普通模式的 Codex 前会先弹确认；启动失败会显示重试提示，日志见 `logs/injector.log`。
 
 ## 启动方式
 
 日常直接打开 **`Codex Skin.app`**（或从快速搜索里打开），它不会进入 Dock，只在菜单栏右上角显示 ✦ 图标：
 
 - 左键点图标：打开/收起控制面板。
-- 右键点图标：打开 Codex、退出 Codex Skin。
+- 右键点图标：打开控制面板、以调试模式打开 Codex、退出 Codex Skin。
 - 面板里可以选主题、切换动态模式、调透明度、移除/启用皮肤。
-- Codex 不是带调试端口运行时，打开面板会先弹确认，再启动/重启 Codex 并注入。
+- 打开面板本身不会重启 Codex；需要注入时使用“以调试模式打开 Codex”。
 
-关闭控制面板窗口只隐藏面板，不会退出 Codex，也不会移除皮肤；菜单栏图标可以随时重新打开。退出 Codex Skin（菜单栏右键或 Cmd+Q）会先停止注入器并移除皮肤，再退出面板；Codex 本身仍在运行。如果 Codex 退出后超过 5 分钟仍未恢复，注入器会自动停止，面板也会随之退出，避免忘记关闭。等待上限可用 `--wait-timeout <ms>` 调整（`0` 表示不限时）。`Codex Skin.app` 读取 `Contents/Resources/project-path.txt` 指向本目录。
+关闭控制面板窗口只隐藏面板，不会退出 Codex，也不会移除皮肤；菜单栏图标可以随时重新打开。退出 Codex Skin（菜单栏右键或 Cmd+Q）会先停止注入器并移除皮肤，再退出面板；Codex 本身仍在运行。注入器会持续等待调试模式下的 Codex，不会自行超时退出。`Codex Skin.app` 读取 `Contents/Resources/project-path.txt` 指向本目录。
 
 也可以手动使用命令行：
 
@@ -60,7 +60,7 @@ open "Codex Skin.app"   # 打开图形面板
 首次运行如提示没有执行权限：
 
 ```sh
-chmod +x launch.command stop.command panel/build-app.sh bench/*.command
+chmod +x launch.command stop.command panel/build-app.sh panel/*.command bench/*.command
 ```
 
 ## 素材与主题

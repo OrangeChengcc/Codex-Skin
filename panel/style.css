@@ -139,6 +139,14 @@ body.native .shell { padding-top: 46px; }
   line-height: 1.5;
 }
 
+.notice a {
+  margin-left: 6px;
+  color: #ffe29a;
+  font-weight: 640;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
 .hidden { display: none !important; }
 
 .stage {
