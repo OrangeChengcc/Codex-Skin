@@ -27,9 +27,6 @@
   "fileTree": [
     "[data-file-tree-virtualized=\"true\"]"
   ],
-  "paneViewport": [
-    "[data-app-shell-pane-content-viewport=\"true\"]"
-  ],
   "sidebarFlyout": [
     "[data-slate-sidebar-content=\"true\"]"
   ],

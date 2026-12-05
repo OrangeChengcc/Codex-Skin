@@ -330,29 +330,6 @@ function buildRuntime({ css, nodeCss, selectors, panelAlpha, motion, videoUrl, p
   const CONFIG = ${payload};
   const BG_ID = ${JSON.stringify(BG_ID)};
   const STYLE_ID = ${JSON.stringify(STYLE_ID)};
-  const cleanupLegacy = () => {
-    try {
-      const sheets = document.adoptedStyleSheets;
-      if (!sheets || sheets.length === 0) return;
-      const kept = [...sheets].filter((sheet) => {
-        try {
-          const text = [...sheet.cssRules].map((rule) => rule.cssText).join("");
-          return !(text.includes("data-ds-part") || text.includes("--ds-theme") || text.includes("dreamskin"));
-        } catch (error) {
-          return true;
-        }
-      });
-      if (kept.length !== sheets.length) {
-        document.adoptedStyleSheets = kept;
-        document.documentElement.removeAttribute("data-dream-skin");
-        for (const element of document.querySelectorAll("[data-ds-part]")) {
-          element.removeAttribute("data-ds-part");
-        }
-      }
-    } catch (error) {
-      /* legacy cleanup is best effort */
-    }
-  };
   const applyPanels = () => {
     try {
       if (!(CONFIG.panelAlpha > 0 && CONFIG.panelAlpha < 1)) return;
@@ -527,7 +504,6 @@ function buildRuntime({ css, nodeCss, selectors, panelAlpha, motion, videoUrl, p
   const install = () => {
     try {
       if (!document.body) return false;
-      cleanupLegacy();
       const container = document.head || document.documentElement;
       let style = document.getElementById(STYLE_ID);
       if (!style) {
