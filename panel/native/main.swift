@@ -16,6 +16,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
     private var window: NSPanel!
     private var webView: WKWebView!
     private var retryItem: DispatchWorkItem?
+    private var retryToken = 0
+    private var serviceProcess: Process?
+    private var showingOffline = false
+    private var autoStartOnLaunch = true
+    private var isTerminating = false
+    private var serviceConnected = false
+    private var healthFailures = 0
+    private var healthTimer: Timer?
     private var statusItem: NSStatusItem!
     private var statusMenu: NSMenu!
 
@@ -26,6 +34,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
         buildPanel()
         loadPanel()
         showPanel()
+        startServiceMonitor()
     }
 
     private func buildPanel() {
@@ -147,6 +156,45 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
         NSApp.terminate(nil)
     }
 
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        guard !isTerminating else { return .terminateNow }
+        isTerminating = true
+        stopService {
+            DispatchQueue.main.async {
+                NSApp.reply(toApplicationShouldTerminate: true)
+            }
+        }
+        return .terminateLater
+    }
+
+    private func stopService(_ completion: @escaping () -> Void) {
+        let project = projectDirectory()
+        let script = project.appendingPathComponent("stop.command")
+        guard FileManager.default.isExecutableFile(atPath: script.path) else {
+            completion()
+            return
+        }
+        var finished = false
+        let finish = {
+            guard !finished else { return }
+            finished = true
+            DispatchQueue.main.async { completion() }
+        }
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/bin/zsh")
+        process.arguments = [script.path]
+        process.standardOutput = FileHandle.nullDevice
+        process.standardError = FileHandle.nullDevice
+        process.terminationHandler = { _ in finish() }
+        do {
+            try process.run()
+        } catch {
+            finish()
+            return
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 6.0) { finish() }
+    }
+
     private func showPanel() {
         ensurePanelVisible()
         window.makeKeyAndOrderFront(nil)
@@ -227,15 +275,28 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
     }
 
     private func loadPanel() {
+        showingOffline = false
+        cancelScheduledRetry()
         webView.load(URLRequest(url: panelURL))
     }
 
-    func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
-        retryItem?.cancel()
+    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+        if !showingOffline, webView.url?.host == "127.0.0.1" {
+            serviceConnected = true
+            healthFailures = 0
+        }
     }
 
     func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
-        showOffline("没有连上皮肤服务。先运行项目里的 launch.command，或点下面的按钮启动。")
+        guard !showingOffline else { return }
+        let nsError = error as NSError
+        guard nsError.domain != NSURLErrorDomain || nsError.code != NSURLErrorCancelled else { return }
+        if autoStartOnLaunch {
+            autoStartOnLaunch = false
+            startService()
+            return
+        }
+        showOffline("没有连上皮肤服务。点下面的按钮重新启动。")
     }
 
     func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
@@ -263,6 +324,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
     }
 
     private func startService() {
+        if serviceProcess?.isRunning == true {
+            showOffline("正在启动皮肤服务…", waiting: true)
+            schedulePanelReload(attempt: 0)
+            return
+        }
         let project = projectDirectory()
         let script = project.appendingPathComponent("panel/start-service.command")
         guard FileManager.default.isExecutableFile(atPath: script.path) else {
@@ -274,16 +340,100 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
         process.arguments = [script.path]
         process.standardOutput = FileHandle.nullDevice
         process.standardError = FileHandle.nullDevice
+        process.terminationHandler = { [weak self] finished in
+            DispatchQueue.main.async {
+                guard let self else { return }
+                self.serviceProcess = nil
+                if finished.terminationStatus != 0 {
+                    self.cancelScheduledRetry()
+                    self.showOffline("皮肤服务没有启动。点“重试”再试一次，或查看 logs/injector.log。")
+                }
+            }
+        }
+        serviceProcess = process
         do {
             try process.run()
         } catch {
+            serviceProcess = nil
             showOffline("启动失败：\(error.localizedDescription)")
             return
         }
         showOffline("正在启动皮肤服务…", waiting: true)
-        let item = DispatchWorkItem { [weak self] in self?.loadPanel() }
+        schedulePanelReload(attempt: 0)
+    }
+
+    private func cancelScheduledRetry() {
+        retryToken += 1
+        retryItem?.cancel()
+        retryItem = nil
+    }
+
+    private func schedulePanelReload(attempt: Int) {
+        cancelScheduledRetry()
+        let token = retryToken
+        let item = DispatchWorkItem { [weak self] in
+            guard let self else { return }
+            self.serviceIsReady { ready in
+                guard token == self.retryToken else { return }
+                if ready {
+                    self.loadPanel()
+                } else if attempt < 80 {
+                    self.schedulePanelReload(attempt: attempt + 1)
+                } else {
+                    self.showOffline("皮肤服务启动超时。请点重试，或查看 logs/injector.log。")
+                }
+            }
+        }
         retryItem = item
-        DispatchQueue.main.asyncAfter(deadline: .now() + 2.0, execute: item)
+        DispatchQueue.main.asyncAfter(deadline: .now() + (attempt == 0 ? 0.8 : 0.75), execute: item)
+    }
+
+    private func serviceIsReady(_ completion: @escaping (Bool) -> Void) {
+        guard let url = URL(string: "http://127.0.0.1:9342/api/state") else {
+            completion(false)
+            return
+        }
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.timeoutIntervalForRequest = 0.8
+        configuration.timeoutIntervalForResource = 0.8
+        configuration.requestCachePolicy = .reloadIgnoringLocalCacheData
+        let session = URLSession(configuration: configuration)
+        var request = URLRequest(url: url)
+        request.timeoutInterval = 0.8
+        request.cachePolicy = .reloadIgnoringLocalCacheData
+        session.dataTask(with: request) { _, response, error in
+            let ready = error == nil && (response as? HTTPURLResponse)?.statusCode == 200
+            session.finishTasksAndInvalidate()
+            DispatchQueue.main.async { completion(ready) }
+        }.resume()
+    }
+
+    private func startServiceMonitor() {
+        healthTimer?.invalidate()
+        let timer = Timer(timeInterval: 3.0, repeats: true) { [weak self] _ in
+            self?.checkServiceHealth()
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        healthTimer = timer
+    }
+
+    private func checkServiceHealth() {
+        guard !isTerminating,
+              serviceConnected,
+              !showingOffline,
+              serviceProcess?.isRunning != true else { return }
+        serviceIsReady { [weak self] ready in
+            guard let self, !self.isTerminating else { return }
+            if ready {
+                self.healthFailures = 0
+                return
+            }
+            self.healthFailures += 1
+            guard self.healthFailures >= 2 else { return }
+            self.isTerminating = true
+            self.healthTimer?.invalidate()
+            NSApp.terminate(nil)
+        }
     }
 
     private func projectDirectory() -> URL {
@@ -298,6 +448,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
     }
 
     private func showOffline(_ message: String, waiting: Bool = false) {
+        showingOffline = true
+        if !waiting {
+            cancelScheduledRetry()
+        }
         let title = waiting ? "正在连接" : "皮肤服务未启动"
         let actions = waiting
             ? "<div class=\"spin\"></div>"
@@ -352,7 +506,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
           \(actions)
         </div></body></html>
         """
-        webView.loadHTMLString(html, baseURL: URL(string: "http://127.0.0.1:9342/"))
+        webView.loadHTMLString(html, baseURL: panelURL.deletingLastPathComponent())
     }
 }
 
