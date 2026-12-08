@@ -433,17 +433,20 @@ function buildRuntime({ css, nodeCss, selectors, panelAlpha, motion, videoUrl, p
     root.classList.toggle("starry-paused", mode === "paused");
     if (mode === "paused") {
       if (videoNode) videoNode.pause();
+      posterNode.style.opacity = "1";
       return;
     }
     if (mode === "video" && videoNode) {
-      posterNode.style.opacity = "0";
+      posterNode.style.opacity = "1";
       videoNode.style.opacity = "1";
-      const played = videoNode.play();
-      if (played && typeof played.catch === "function") {
-        played.catch(() => {
-          motionState.videoFailed = true;
-          applyMode();
-        });
+      if (videoNode.paused) {
+        const played = videoNode.play();
+        if (played && typeof played.catch === "function") {
+          played.catch(() => {
+            motionState.videoFailed = true;
+            applyMode();
+          });
+        }
       }
       return;
     }
@@ -523,18 +526,19 @@ function buildRuntime({ css, nodeCss, selectors, panelAlpha, motion, videoUrl, p
         node.setAttribute("aria-hidden", "true");
       }
       node.style.cssText = CONFIG.nodeCss;
-      if (!node.isConnected || document.body.lastElementChild !== node) {
+      if (!node.isConnected) {
         document.body.appendChild(node);
       }
       let poster = node.querySelector(".starry-poster");
       if (!poster) {
         poster = document.createElement("div");
         poster.className = "starry-poster";
-        node.appendChild(poster);
+        node.prepend(poster);
       }
       if (CONFIG.posterUrl) {
         poster.style.backgroundImage = 'url("' + CONFIG.posterUrl + '")';
       }
+      poster.style.opacity = "1";
       if (CONFIG.videoUrl) {
         let video = node.querySelector("video.starry-video");
         if (!video) {
